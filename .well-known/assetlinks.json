@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "io.github.babaadel.lejna",
+      "sha256_cert_fingerprints": ["4D:82:76:16:9A:08:52:8E:9D:24:CB:43:9B:89:F1:1A:E5:C5:60:7B:5D:18:38:D8:D6:30:B2:EA:80:50:8A:07"]
+    }
+  }
+]
