@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الحارس</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#14211d;color:#eef4f0;font:17px/1.6 Tahoma,Arial,sans-serif}
+main{max-width:560px;margin:0 auto;padding:14px}
+h1{margin:0 0 8px;font-size:24px}
+h2{font-size:18px;margin:22px 0 8px}
+video{display:block;width:100%;min-height:180px;background:#000;border-radius:10px}
+#state{margin:10px 0;padding:10px 12px;border-radius:8px;background:#22352f;font-weight:bold}
+#state.on{background:#1d6b4a}
+#state.hit{background:#b3372b}
+#state.bad{background:#7a4a12}
+.bar{height:10px;background:#22352f;border-radius:5px;overflow:hidden}
+.bar div{height:100%;width:0;background:#f0b23e}
+button{font:inherit;font-weight:bold;min-height:50px;padding:8px 14px;border:0;border-radius:8px;background:#f0b23e;color:#14211d;margin:10px 0 0}
+#go{width:100%}
+button.soft{background:#2f4840;color:#eef4f0}
+label{display:block;margin-top:12px}
+select{font:inherit;width:100%;min-height:46px;border-radius:8px;border:1px solid #4b675d;background:#22352f;color:#eef4f0;padding:6px}
+input[type=checkbox]{width:22px;height:22px;vertical-align:middle;margin-left:8px}
+ul{list-style:none;margin:0;padding:0}
+#checks li{padding:4px 0}
+#shots li{margin-bottom:14px}
+#shots img{display:block;width:100%;border-radius:8px}
+#shots a{color:#f0b23e;display:inline-block;padding:8px 0}
+#dark{display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:#000;color:#3d3d3d;text-align:center;padding-top:45vh;z-index:9}
+</style>
+</head>
+<body>
+<main>
+<h1>الحارس</h1>
+<video id="v" autoplay muted playsinline></video>
+<div id="state">متوقف</div>
+<div class="bar"><div id="level"></div></div>
+<button id="go">ابدأ المراقبة</button>
+<button id="hide" class="soft">أظلم الشاشة</button>
+
+<label>الحساسية
+<select id="sens">
+<option value="0.08">ضعيفة (حركة كبيرة فقط)</option>
+<option value="0.03" selected>متوسطة</option>
+<option value="0.01">قوية (أي حركة صغيرة)</option>
+</select></label>
+<label><input type="checkbox" id="sound" checked>صوت إنذار عند الحركة</label>
+
+<h2>فحص الهاتف</h2>
+<ul id="checks"></ul>
+
+<h2>الصور (<span id="count">0</span>)</h2>
+<ul id="shots"></ul>
+<button id="clear" class="soft">احذف كل الصور</button>
+</main>
+<div id="dark">المس الشاشة مرتين للعودة</div>
+
+<script>
+// مكتوب بأسلوب قديم عمدًا ليعمل على المتصفحات القديمة
+(function () {
+  var MAX = 60;            // أقصى عدد للصور المحفوظة
+  var DELAY = 10;          // ثوانٍ قبل بدء المراقبة لتبتعد عن الكاميرا
+  var GAP = 5000;          // أقل مدة بين صورتين
+  var W = 64, H = 48;      // حجم صغير للمقارنة حتى لا يتعب الهاتف
+
+  function el(id) { return document.getElementById(id); }
+  var v = el('v');
+  var small = document.createElement('canvas'); small.width = W; small.height = H;
+  var sctx = small.getContext('2d');
+  var big = document.createElement('canvas');
+  var stream = null, timer = null, prev = null, last = 0, startAt = 0;
+  var running = false, audio = null, lock = null, db = null, shots = [];
+
+  function say(text, cls) { el('state').textContent = text; el('state').className = cls || ''; }
+
+  // ---------- فحص الهاتف ----------
+  var oldGet = navigator.getUserMedia || navigator.webkitGetUserMedia;
+  var hasCam = !!((navigator.mediaDevices && navigator.mediaDevices.getUserMedia) || oldGet);
+  function check(ok, good, bad) {
+    var li = document.createElement('li');
+    li.textContent = ok ? '✅ ' + good : '❌ ' + bad;
+    el('checks').appendChild(li);
+  }
+  var m = /Chrome\/(\d+)/.exec(navigator.userAgent);
+  check(hasCam, 'المتصفح يدعم الكاميرا', 'المتصفح لا يفتح الكاميرا: حدّث Chrome، وافتح الصفحة برابط https');
+  check(!!window.indexedDB, 'الصور تبقى محفوظة بعد إغلاق الصفحة', 'الصور ستضيع عند إغلاق الصفحة');
+  check('wakeLock' in navigator, 'الشاشة تبقى مضاءة تلقائيًا', 'اجعل مدة إضاءة الشاشة أطول ما يمكن من إعدادات الهاتف');
+  check(!!m, 'إصدار Chrome: ' + (m ? m[1] : ''), 'المتصفح ليس Chrome');
+
+  // ---------- حفظ الصور على الهاتف ----------
+  function openDb(done) {
+    try {
+      var r = indexedDB.open('haris', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('shots', { keyPath: 't' }); };
+      r.onsuccess = function () { db = r.result; done(); };
+      r.onerror = function () { done(); };
+    } catch (e) { done(); }
+  }
+  function store() { return db.transaction('shots', 'readwrite').objectStore('shots'); }
+  function dbDo(fn) { if (db) { try { fn(store()); } catch (e) {} } }
+
+  function two(n) { return n < 10 ? '0' + n : '' + n; }
+  function stamp(t) {
+    var d = new Date(t);
+    return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) +
+      ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+  }
+  function draw(s, box) {
+    var li = document.createElement('li'), img = document.createElement('img'), a = document.createElement('a');
+    img.src = s.img; img.alt = 'حركة ' + stamp(s.t);
+    a.href = s.img; a.download = 'haris-' + stamp(s.t).replace(/[: ]/g, '-') + '.jpg';
+    a.textContent = stamp(s.t) + ' (تنزيل)';
+    li.appendChild(img); li.appendChild(a);
+    box.insertBefore(li, box.firstChild);
+  }
+  function add(s, save) {
+    shots.push(s); draw(s, el('shots'));
+    if (save) dbDo(function (o) { o.put(s); });
+    while (shots.length > MAX) {
+      (function (old) { dbDo(function (o) { o['delete'](old.t); }); })(shots.shift());
+      el('shots').removeChild(el('shots').lastChild);
+    }
+    el('count').textContent = shots.length;
+  }
+
+  // ---------- الصوت ----------
+  function beep() {
+    if (!audio || !el('sound').checked) return;
+    for (var i = 0; i < 4; i++) {
+      var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * 0.3;
+      o.type = 'square'; o.frequency.value = i % 2 ? 700 : 1000; g.gain.value = 0.4;
+      o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + 0.2);
+    }
+  }
+
+  // ---------- كشف الحركة ----------
+  function grab() {
+    var w = v.videoWidth, h = v.videoHeight;
+    big.width = w; big.height = h;
+    big.getContext('2d').drawImage(v, 0, 0, w, h);
+    add({ t: Date.now(), img: big.toDataURL('image/jpeg', 0.7) }, true);
+  }
+  function look() {
+    if (!v.videoWidth) return;
+    sctx.drawImage(v, 0, 0, W, H);
+    var d = sctx.getImageData(0, 0, W, H).data, n = W * H, now = new Array(n), i, sum = 0;
+    for (i = 0; i < n; i++) now[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
+    var before = prev; prev = now;
+    var wait = Math.ceil((startAt - Date.now()) / 1000);
+    if (wait > 0) { say('ابتعد عن الكاميرا… ' + wait); return; }
+    if (!before) return;
+    // نطرح تغير الإضاءة العام حتى لا تخدعنا غيمة أو مصباح
+    for (i = 0; i < n; i++) sum += now[i] - before[i];
+    var shift = sum / n, changed = 0;
+    for (i = 0; i < n; i++) if (Math.abs(now[i] - before[i] - shift) > 22) changed++;
+    var part = changed / n, limit = parseFloat(el('sens').value);
+    el('level').style.width = Math.min(100, part / limit * 100) + '%';
+    if (part >= limit && Date.now() - last > GAP) {
+      last = Date.now(); grab(); beep(); say('حركة! ' + stamp(last), 'hit');
+    } else if (Date.now() - last > 3000) say('يراقب الآن', 'on');
+  }
+
+  // ---------- التشغيل والإيقاف ----------
+  function keepOn() {
+    if (running && navigator.wakeLock) navigator.wakeLock.request('screen').then(function (l) {
+      if (running) lock = l; else l.release();
+    }, function () {});
+  }
+  function stop(text, cls) {
+    running = false; clearInterval(timer); prev = null;
+    if (stream) stream.getTracks().forEach(function (t) { t.onended = null; t.stop(); });
+    stream = null; v.srcObject = null;
+    if (lock) { lock.release(); lock = null; }
+    el('level').style.width = '0'; el('go').textContent = 'ابدأ المراقبة'; el('go').disabled = false;
+    say(text || 'متوقف', cls);
+  }
+  function ready(s) {
+    stream = s; running = true; last = 0; prev = null;
+    s.getVideoTracks()[0].onended = function () { stop('توقفت الكاميرا. اضغط ابدأ من جديد', 'bad'); };
+    if ('srcObject' in v) v.srcObject = s; else v.src = URL.createObjectURL(s);
+    var p = v.play(); if (p && p['catch']) p['catch'](function () {});
+    startAt = Date.now() + DELAY * 1000;
+    timer = setInterval(look, 500);
+    el('go').textContent = 'أوقف المراقبة'; el('go').disabled = false; keepOn();
+  }
+  function fail(e) {
+    var n = e && e.name;
+    stop(n === 'NotAllowedError' || n === 'PermissionDeniedError' ? 'اسمح للمتصفح باستعمال الكاميرا ثم أعد المحاولة' :
+      n === 'NotReadableError' ? 'الكاميرا يستعملها تطبيق آخر. أغلقه ثم أعد المحاولة' :
+      'تعذر فتح الكاميرا (' + (n || 'خطأ') + ')', 'bad');
+  }
+  el('go').onclick = function () {
+    if (running) return stop();
+    if (!hasCam) return say('هذا المتصفح لا يفتح الكاميرا', 'bad');
+    var A = window.AudioContext || window.webkitAudioContext;
+    if (A && !audio) audio = new A();
+    if (audio && audio.resume) audio.resume();
+    el('go').disabled = true; say('يفتح الكاميرا…');
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false
+      }).then(ready, fail);
+    } else oldGet.call(navigator, { video: true, audio: false }, ready, fail);
+  };
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && running) { prev = null; keepOn(); }
+  });
+
+  el('hide').onclick = function () { el('dark').style.display = 'block'; };
+  var tap = 0;
+  el('dark').onclick = function () {
+    if (Date.now() - tap < 600) el('dark').style.display = 'none';
+    tap = Date.now();
+  };
+  el('clear').onclick = function () {
+    if (!shots.length || !confirm('هل تحذف كل الصور؟ لا يمكن استرجاعها.')) return;
+    dbDo(function (o) { o.clear(); });
+    shots = []; el('shots').innerHTML = ''; el('count').textContent = '0';
+  };
+
+  openDb(function () {
+    dbDo(function (o) {
+      var c = o.openCursor();
+      c.onsuccess = function () { if (c.result) { add(c.result.value, false); c.result['continue'](); } };
+    });
+  });
+})();
+</script>
+</body>
+</html>
