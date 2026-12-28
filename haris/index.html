@@ -22,6 +22,8 @@ button{font:inherit;font-weight:bold;min-height:50px;padding:8px 14px;border:0;b
 button.soft{background:#2f4840;color:#eef4f0}
 label{display:block;margin-top:12px}
 select{font:inherit;width:100%;min-height:46px;border-radius:8px;border:1px solid #4b675d;background:#22352f;color:#eef4f0;padding:6px}
+input[type=text]{font:inherit;width:100%;min-height:46px;border-radius:8px;border:1px solid #4b675d;background:#22352f;color:#eef4f0;padding:6px 10px}
+[hidden]{display:none!important}
 input[type=checkbox]{width:22px;height:22px;vertical-align:middle;margin-left:8px}
 ul{list-style:none;margin:0;padding:0}
 #checks li{padding:4px 0}
@@ -47,6 +49,15 @@ ul{list-style:none;margin:0;padding:0}
 <option value="0.01">قوية (أي حركة صغيرة)</option>
 </select></label>
 <label><input type="checkbox" id="sound" checked>صوت إنذار عند الحركة</label>
+
+<h2>الإرسال إلى هاتفي (تيليجرام)</h2>
+<div id="link">
+<label>رمز البوت من BotFather
+<input type="text" id="token" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<button id="join">اربط</button>
+</div>
+<p id="tg"></p>
+<button id="leave" class="soft" hidden>ألغِ الربط</button>
 
 <h2>فحص الهاتف</h2>
 <ul id="checks"></ul>
@@ -125,6 +136,132 @@ ul{list-style:none;margin:0;padding:0}
     el('count').textContent = shots.length;
   }
 
+  // ---------- تيليجرام ----------
+  var SEND_GAP = 20000;    // صورة واحدة مرسلة كل 20 ثانية على الأكثر، لتوفير الباقة
+  var DAY_MAX = 50;        // وأقصى عدد للصور المرسلة في اليوم
+  function load(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }
+  function keep(k, x) { try { if (x === null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(x)); } catch (e) {} }
+  var bot = load('haris-bot'), today = load('haris-day') || { d: '', n: 0 };
+  var queue = [], sending = false, sendTimer = null, lastSend = 0;
+  var polling = null, pollTimer = null, offset = 0, joining = false, lastMove = 0, since = 0, battery = null;
+
+  function api(token, method, data, ok, bad, ms) {
+    var x = new XMLHttpRequest(), f = new FormData(), k;
+    for (k in data) { if (k === 'photo') f.append(k, data[k], 'haris.jpg'); else f.append(k, data[k]); }
+    x.open('POST', 'https://api.telegram.org/bot' + token + '/' + method);
+    x.timeout = ms || 60000;
+    x.onload = function () {
+      var j = null; try { j = JSON.parse(x.responseText); } catch (e) {}
+      if (j && j.ok) ok(j.result); else bad(x.status);
+    };
+    x.onerror = x.ontimeout = function () { bad(0); };
+    x.send(f); return x;
+  }
+  function toBlob(url) {
+    var b = atob(url.split(',')[1]), a = new Uint8Array(b.length), i;
+    for (i = 0; i < b.length; i++) a[i] = b.charCodeAt(i);
+    return new Blob([a], { type: 'image/jpeg' });
+  }
+  // الطابور: ما لم يُرسل ينتظر عودة الإنترنت
+  function pump() {
+    clearTimeout(sendTimer);
+    if (sending || !bot || !queue.length) return;
+    sending = true;
+    var q = queue[0], data = { chat_id: bot.chat };
+    if (q.s) { data.photo = toBlob(q.s.img); data.caption = q.text; } else data.text = q.text;
+    function next() {
+      queue.shift(); sending = false;
+      if (q.s && q.s.wait) { delete q.s.wait; if (shots.indexOf(q.s) >= 0) dbDo(function (o) { o.put(q.s); }); }
+      pump();
+    }
+    api(bot.token, q.s ? 'sendPhoto' : 'sendMessage', data, function () { tgSay(); next(); }, function (code) {
+      if (code && code !== 429 && code < 500) {
+        tgSay('رفض تيليجرام الإرسال (' + code + '). ألغِ الربط ثم اربط من جديد.'); return next();
+      }
+      sending = false; tgSay('لا إنترنت الآن. سأرسل ' + queue.length + ' عند عودته.');
+      sendTimer = setTimeout(pump, 30000);
+    });
+  }
+  function tell(text) { if (bot) { queue.push({ text: text }); pump(); } }
+  function offer(s) { // هل نرسل صورة الحركة هذه؟
+    if (!bot) return;
+    var d = stamp(s.t).slice(0, 10);
+    if (today.d !== d) today = { d: d, n: 0 };
+    if (s.t - lastSend < SEND_GAP || today.n > DAY_MAX) return;
+    today.n++;
+    if (today.n > DAY_MAX) tell('وصلت إلى ' + DAY_MAX + ' صورة اليوم، فأوقفت الإرسال لتوفير الباقة. الصور الجديدة تبقى في الهاتف. اكتب «صورة» لترى الآن.');
+    else { lastSend = s.t; s.wait = 1; queue.push({ s: s, text: 'حركة! ' + stamp(s.t) }); }
+    keep('haris-day', today);
+  }
+  function power() { return battery ? 'البطارية ' + Math.round(battery.level * 100) + '%' + (battery.charging ? ' وفي الشاحن' : ' وليس في الشاحن') : ''; }
+  function command(t) {
+    if (t.indexOf('صور') >= 0) {
+      if (v.videoWidth) { queue.push({ s: { t: Date.now(), img: shoot() }, text: 'الآن ' + stamp(Date.now()) }); pump(); }
+      else tell('الكاميرا لم تجهز بعد');
+    } else if (t.indexOf('حال') >= 0) {
+      tell('أراقب منذ ' + stamp(since) + '\nآخر حركة: ' + (lastMove ? stamp(lastMove) : 'لا شيء') + (battery ? '\n' + power() : ''));
+    } else tell('اكتب «صورة» لترى الغرفة الآن، أو «حالة» لتطمئن.');
+  }
+  // نسمع الأوامر أثناء المراقبة فقط، ومن صاحب البوت فقط
+  function poll(skip) {
+    clearTimeout(pollTimer);
+    if (!running || !bot || polling) return;
+    polling = api(bot.token, 'getUpdates', { offset: offset, timeout: skip ? 0 : 50 }, function (list) {
+      polling = null;
+      list.forEach(function (u) {
+        offset = u.update_id + 1; var m = u.message;
+        if (!skip && m && m.text && m.chat.id === bot.chat) command(m.text);
+      });
+      pollTimer = setTimeout(function () { poll(skip && list.length > 0); }, 500);
+    }, function () { polling = null; pollTimer = setTimeout(function () { poll(skip); }, 30000); }, 75000);
+  }
+  function deaf() { clearTimeout(pollTimer); if (polling) { polling.abort(); polling = null; } }
+
+  function tgSay(t) {
+    el('link').hidden = !!bot; el('leave').hidden = !bot;
+    el('tg').textContent = t || (bot ? '✅ مرتبط مع ' + bot.name + '. اكتب للبوت «صورة» أو «حالة» أثناء المراقبة.' : 'اختياري: تصلك الصور على هاتفك أينما كنت.');
+  }
+  el('join').onclick = function () {
+    var token = el('token').value.replace(/\s/g, ''), tries = 0, at = 0;
+    if (joining) return;
+    if (!/^\d+:[\w-]{30,}$/.test(token)) return tgSay('الرمز غير كامل. انسخه من رسالة BotFather كما هو.');
+    joining = true; tgSay('يتحقق من الرمز…');
+    function end(t) { joining = false; tgSay(t); }
+    api(token, 'getMe', {}, function (me) {
+      tgSay('افتح @' + me.username + ' في تيليجرام على هاتفك واكتب له: سلام');
+      (function wait() {
+        if (++tries > 40) return end('لم تصلني رسالة. اضغط «اربط» وحاول مرة أخرى.');
+        api(token, 'getUpdates', { offset: at, timeout: 5 }, function (list) {
+          var i, m;
+          for (i = 0; i < list.length; i++) {
+            at = list[i].update_id + 1; m = list[i].message;
+            if (m && m.chat.type === 'private' && confirm('هل أرسل الصور إلى «' + m.chat.first_name + '»؟')) {
+              bot = { token: token, chat: m.chat.id, name: m.chat.first_name }; offset = at;
+              keep('haris-bot', bot); el('token').value = ''; end();
+              tell('تم الربط ✅ سأرسل لك صورة عند كل حركة.'); poll(true); return;
+            }
+          }
+          setTimeout(wait, 500);
+        }, function () { setTimeout(wait, 5000); });
+      })();
+    }, function (code) { end(code ? 'الرمز غير صحيح. راجعه حرفًا حرفًا.' : 'لا يوجد إنترنت. وصّله ثم حاول.'); });
+  };
+  el('leave').onclick = function () {
+    if (!confirm('هل تلغي الربط؟ لن تصلك الصور بعد ذلك.')) return;
+    deaf(); bot = null; queue = []; keep('haris-bot', null); tgSay();
+  };
+  if (navigator.getBattery) navigator.getBattery().then(function (b) {
+    battery = b; var low = false;
+    b.onchargingchange = function () {
+      if (b.charging) low = false;
+      if (running) tell(b.charging ? 'عادت الكهرباء. ' + power() : 'انقطعت الكهرباء أو نُزع الشاحن! ' + power());
+    };
+    b.onlevelchange = function () {
+      if (running && !b.charging && b.level <= 0.15 && !low) { low = true; tell('سأنطفئ قريبًا! ' + power()); }
+    };
+  }, function () {});
+  window.addEventListener('online', function () { pump(); });
+
   // ---------- الصوت ----------
   function beep() {
     if (!audio || !el('sound').checked) return;
@@ -136,11 +273,15 @@ ul{list-style:none;margin:0;padding:0}
   }
 
   // ---------- كشف الحركة ----------
-  function grab() {
+  function shoot() {
     var w = v.videoWidth, h = v.videoHeight;
     big.width = w; big.height = h;
     big.getContext('2d').drawImage(v, 0, 0, w, h);
-    add({ t: Date.now(), img: big.toDataURL('image/jpeg', 0.7) }, true);
+    return big.toDataURL('image/jpeg', 0.7);
+  }
+  function grab() {
+    var s = { t: Date.now(), img: shoot() };
+    lastMove = s.t; offer(s); add(s, true); pump();
   }
   function look() {
     if (!v.videoWidth) return;
@@ -168,8 +309,9 @@ ul{list-style:none;margin:0;padding:0}
       if (running) lock = l; else l.release();
     }, function () {});
   }
+  var busy = false, again = null;
   function stop(text, cls) {
-    running = false; clearInterval(timer); prev = null;
+    running = busy = false; clearInterval(timer); prev = null; deaf();
     if (stream) stream.getTracks().forEach(function (t) { t.onended = null; t.stop(); });
     stream = null; v.srcObject = null;
     if (lock) { lock.release(); lock = null; }
@@ -177,33 +319,42 @@ ul{list-style:none;margin:0;padding:0}
     say(text || 'متوقف', cls);
   }
   function ready(s) {
-    stream = s; running = true; last = 0; prev = null;
-    s.getVideoTracks()[0].onended = function () { stop('توقفت الكاميرا. اضغط ابدأ من جديد', 'bad'); };
+    stream = s; running = true; busy = false; last = 0; prev = null; lastMove = 0; since = Date.now(); keep('haris-on', 1);
+    s.getVideoTracks()[0].onended = function () {
+      stop('توقفت الكاميرا. أحاول تشغيلها من جديد…', 'bad'); tell('توقفت الكاميرا. أحاول تشغيلها من جديد.');
+      again = setTimeout(start, 10000);
+    };
     if ('srcObject' in v) v.srcObject = s; else v.src = URL.createObjectURL(s);
     var p = v.play(); if (p && p['catch']) p['catch'](function () {});
     startAt = Date.now() + DELAY * 1000;
     timer = setInterval(look, 500);
-    el('go').textContent = 'أوقف المراقبة'; el('go').disabled = false; keepOn();
+    el('go').textContent = 'أوقف المراقبة'; el('go').disabled = false; keepOn(); poll(true);
   }
   function fail(e) {
-    var n = e && e.name;
-    stop(n === 'NotAllowedError' || n === 'PermissionDeniedError' ? 'اسمح للمتصفح باستعمال الكاميرا ثم أعد المحاولة' :
+    var n = e && e.name, no = n === 'NotAllowedError' || n === 'PermissionDeniedError';
+    if (!no && load('haris-on')) again = setTimeout(start, 60000);
+    stop(no ? 'اسمح للمتصفح باستعمال الكاميرا ثم أعد المحاولة' :
       n === 'NotReadableError' ? 'الكاميرا يستعملها تطبيق آخر. أغلقه ثم أعد المحاولة' :
       'تعذر فتح الكاميرا (' + (n || 'خطأ') + ')', 'bad');
   }
   el('go').onclick = function () {
-    if (running) return stop();
+    if (running) { keep('haris-on', null); return stop(); }
+    start();
+  };
+  function start() {
+    clearTimeout(again);
+    if (running || busy) return;
     if (!hasCam) return say('هذا المتصفح لا يفتح الكاميرا', 'bad');
     var A = window.AudioContext || window.webkitAudioContext;
     if (A && !audio) audio = new A();
     if (audio && audio.resume) audio.resume();
-    el('go').disabled = true; say('يفتح الكاميرا…');
+    busy = true; el('go').disabled = true; say('يفتح الكاميرا…');
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false
       }).then(ready, fail);
     } else oldGet.call(navigator, { video: true, audio: false }, ready, fail);
-  };
+  }
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && running) { prev = null; keepOn(); }
   });
@@ -217,13 +368,19 @@ ul{list-style:none;margin:0;padding:0}
   el('clear').onclick = function () {
     if (!shots.length || !confirm('هل تحذف كل الصور؟ لا يمكن استرجاعها.')) return;
     dbDo(function (o) { o.clear(); });
+    queue = queue.filter(function (q, i) { return !q.s || (i === 0 && sending); });
     shots = []; el('shots').innerHTML = ''; el('count').textContent = '0';
   };
+
+  tgSay();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js')['catch'](function () {});
+  // إن أُغلقت الصفحة أثناء المراقبة ثم فُتحت، تعود وحدها
+  if (load('haris-on')) { start(); tell('أعيد فتح الصفحة، وأعود إلى المراقبة.'); }
 
   openDb(function () {
     dbDo(function (o) {
       var c = o.openCursor();
-      c.onsuccess = function () { if (c.result) { add(c.result.value, false); c.result['continue'](); } };
+      c.onsuccess = function () { if (c.result) { add(c.result.value, false); if (bot && c.result.value.wait) queue.push({ s: c.result.value, text: 'حركة! ' + stamp(c.result.value.t) }); c.result['continue'](); } else pump(); };
     });
   });
 })();
