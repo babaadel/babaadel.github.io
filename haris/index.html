@@ -30,6 +30,7 @@ ul{list-style:none;margin:0;padding:0}
 #shots li{margin-bottom:14px}
 #shots img{display:block;width:100%;border-radius:8px}
 #shots a{color:#f0b23e;display:inline-block;padding:8px 0}
+#code{font-size:30px;font-weight:bold;letter-spacing:4px;text-align:center;background:#22352f;border-radius:8px;padding:8px}
 #dark{display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:#000;color:#3d3d3d;text-align:center;padding-top:45vh;z-index:9}
 </style>
 </head>
@@ -48,9 +49,18 @@ ul{list-style:none;margin:0;padding:0}
 <option value="0.03" selected>متوسطة</option>
 <option value="0.01">قوية (أي حركة صغيرة)</option>
 </select></label>
-<label><input type="checkbox" id="sound" checked>صوت إنذار عند الحركة</label>
+<label><input type="checkbox" id="sound">صوت إنذار عند الحركة</label>
 
-<h2>الإرسال إلى هاتفي (تيليجرام)</h2>
+<h2>المشاهدة من هاتفي</h2>
+<label><input type="checkbox" id="share">اسمح لهاتفي بالمشاهدة المباشرة</label>
+<div id="pair" hidden>
+<p>افتح في هاتفك: <b dir="ltr">babaadel.github.io/haris/watch.html</b><br>ثم اكتب هذا الرمز:</p>
+<div id="code" dir="ltr"></div>
+<p id="live"></p>
+<button id="recode" class="soft">غيّر الرمز</button>
+</div>
+
+<h2>تيليجرام (اختياري)</h2>
 <div id="link">
 <label>رمز البوت من BotFather
 <input type="text" id="token" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
@@ -262,6 +272,78 @@ ul{list-style:none;margin:0;padding:0}
   }, function () {});
   window.addEventListener('online', function () { pump(); });
 
+  // ---------- المشاهدة المباشرة ----------
+  // الفيديو يذهب مباشرة بين الهاتفين مشفرًا. الخادم العام يعرّف أحدهما على الآخر فقط.
+  var peer = null, peerTimer = null, watchers = [];
+  function liveSay(t) { el('live').textContent = t; }
+  function code() {
+    var c = load('haris-code'), abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', r, i;
+    if (!c) {
+      r = new Uint8Array(10); crypto.getRandomValues(r); c = '';
+      for (i = 0; i < 10; i++) c += abc.charAt(r[i] % 32);
+      keep('haris-code', c);
+    }
+    return c;
+  }
+  function count() { liveSay(watchers.length ? '👁 يشاهد الآن: ' + watchers.length : 'جاهز، لا أحد يشاهد الآن'); }
+  function mute() { clearTimeout(peerTimer); peerTimer = null; if (peer) { var p = peer; peer = null; p.destroy(); } watchers = []; }
+  function library(done) {
+    if (window.Peer) return done();
+    var t = document.createElement('script'); t.src = 'peerjs.min.js';
+    t.onload = function () { if (window.Peer) done(); else liveSay('هذا المتصفح قديم ولا يدعم البث. حدّث Chrome.'); };
+    t.onerror = function () { liveSay('تعذر تحميل البث. تحقق من الإنترنت.'); peerTimer = setTimeout(live, 30000); };
+    document.body.appendChild(t);
+  }
+  function live() {
+    mute(); el('share').checked = !!load('haris-share'); el('pair').hidden = !el('share').checked;
+    if (!el('share').checked) return;
+    el('code').textContent = code().slice(0, 5) + '-' + code().slice(5);
+    if (!running) return liveSay('اضغط «ابدأ المراقبة» ليعمل البث');
+    liveSay('يتصل…');
+    library(function () {
+      if (!running || peer || !el('share').checked) return;
+      var p = peer = new window.Peer('haris-' + code(), window.PEER_OPTS || {});
+      p.on('open', function () { if (p === peer) count(); });
+      p.on('connection', function (c) {
+        if (p !== peer || watchers.length >= 3) return c.close();
+        var call = null;
+        c.on('open', function () {
+          if (p !== peer || !stream) return c.close();
+          watchers.push(c); count();
+          call = p.call(c.peer, stream);
+          setTimeout(function () { slow(call); }, 1500);
+        });
+        c.on('close', function () {
+          watchers = watchers.filter(function (x) { return x !== c; });
+          if (call) call.close(); if (p === peer) count();
+        });
+      });
+      function lost() {
+        if (p !== peer || peerTimer) return;
+        liveSay('لا اتصال الآن. أحاول من جديد…');
+        peerTimer = setTimeout(function () { peerTimer = null; live(); }, 15000);
+      }
+      p.on('disconnected', lost);
+      p.on('error', function (e) { if (e.type !== 'peer-unavailable') lost(); });
+    });
+  }
+  function slow(call) { // نحدّ الجودة لتوفير الباقة
+    try {
+      call.peerConnection.getSenders().forEach(function (x) {
+        if (!x.track) return;
+        var q = x.getParameters(); if (!q.encodings || !q.encodings.length) return;
+        q.encodings[0].maxBitrate = 300000; q.encodings[0].maxFramerate = 12; x.setParameters(q);
+      });
+    } catch (e) {}
+  }
+  el('share').onchange = function () { keep('haris-share', this.checked ? 1 : null); live(); };
+  el('recode').onclick = function () {
+    if (!confirm('هل تغيّر الرمز؟ سينقطع كل من يشاهد بالرمز القديم.')) return;
+    keep('haris-code', null); live();
+  };
+  el('sound').checked = !!load('haris-sound');
+  el('sound').onchange = function () { keep('haris-sound', this.checked ? 1 : null); };
+
   // ---------- الصوت ----------
   function beep() {
     if (!audio || !el('sound').checked) return;
@@ -281,7 +363,7 @@ ul{list-style:none;margin:0;padding:0}
   }
   function grab() {
     var s = { t: Date.now(), img: shoot() };
-    lastMove = s.t; offer(s); add(s, true); pump();
+    lastMove = s.t; watchers.forEach(function (c) { if (c.open) c.send({ move: s.t }); }); offer(s); add(s, true); pump();
   }
   function look() {
     if (!v.videoWidth) return;
@@ -315,7 +397,7 @@ ul{list-style:none;margin:0;padding:0}
     if (stream) stream.getTracks().forEach(function (t) { t.onended = null; t.stop(); });
     stream = null; v.srcObject = null;
     if (lock) { lock.release(); lock = null; }
-    el('level').style.width = '0'; el('go').textContent = 'ابدأ المراقبة'; el('go').disabled = false;
+    el('level').style.width = '0'; el('go').textContent = 'ابدأ المراقبة'; el('go').disabled = false; live();
     say(text || 'متوقف', cls);
   }
   function ready(s) {
@@ -328,7 +410,7 @@ ul{list-style:none;margin:0;padding:0}
     var p = v.play(); if (p && p['catch']) p['catch'](function () {});
     startAt = Date.now() + DELAY * 1000;
     timer = setInterval(look, 500);
-    el('go').textContent = 'أوقف المراقبة'; el('go').disabled = false; keepOn(); poll(true);
+    el('go').textContent = 'أوقف المراقبة'; el('go').disabled = false; keepOn(); poll(true); live();
   }
   function fail(e) {
     var n = e && e.name, no = n === 'NotAllowedError' || n === 'PermissionDeniedError';
@@ -372,7 +454,7 @@ ul{list-style:none;margin:0;padding:0}
     shots = []; el('shots').innerHTML = ''; el('count').textContent = '0';
   };
 
-  tgSay();
+  tgSay(); live();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js')['catch'](function () {});
   // إن أُغلقت الصفحة أثناء المراقبة ثم فُتحت، تعود وحدها
   if (load('haris-on')) { start(); tell('أعيد فتح الصفحة، وأعود إلى المراقبة.'); }
