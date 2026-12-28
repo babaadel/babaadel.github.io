@@ -1,5 +1,5 @@
 // يجعل «الحارس» يفتح دون إنترنت. الشبكة أولًا، فإن غابت فالنسخة المحفوظة.
-var CACHE = 'haris-v2';
+var CACHE = 'haris-v3';
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(['./', './index.html', './watch.html', './peerjs.min.js']); }));
   self.skipWaiting();
@@ -13,7 +13,7 @@ self.addEventListener('activate', function (e) {
   }).then(function () { return self.clients.claim(); }));
 });
 self.addEventListener('fetch', function (e) {
-  if (e.request.method !== 'GET' || e.request.url.indexOf(self.registration.scope) !== 0) return;
+  if (e.request.method !== 'GET' || /\.(apk|zip|txt)(\?|$)/.test(e.request.url) || e.request.url.indexOf(self.registration.scope) !== 0) return;
   e.respondWith(fetch(e.request).then(function (r) {
     if (r.ok) { var copy = r.clone(); e.waitUntil(caches.open(CACHE).then(function (c) { return c.put(e.request, copy); })); }
     return r;

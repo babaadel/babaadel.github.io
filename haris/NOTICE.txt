@@ -1,0 +1,7 @@
+eye-*.zip contain:
+- OpenCV 4.6.0 for Android, Apache-2.0, https://opencv.org
+- YOLOX-Nano, Copyright Megvii Inc., Apache-2.0, https://github.com/Megvii-BaseDetection/YOLOX
+- libc++_shared.so from the Android NDK (LLVM, Apache-2.0 with LLVM exceptions)
+haris.apk contains OpenCV Java classes, Apache-2.0.
+peerjs.min.js: PeerJS 1.5.5, MIT.
+Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0
