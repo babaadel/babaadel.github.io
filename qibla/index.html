@@ -19,6 +19,7 @@ body.hit{background:#0c3b2a}
 .card{width:100%;max-width:420px;background:var(--card);border-radius:14px;padding:12px 14px;font-size:15px;line-height:1.75;margin-top:8px}
 .row{display:flex;align-items:center;gap:8px}.row>span{flex:1;min-width:0}
 .card button,.card select{border:1px solid var(--ln);background:#21403a;color:var(--tx);border-radius:10px;padding:9px 12px;font-family:inherit;font-weight:700;font-size:15px}
+#cal{width:100%;max-width:420px;border:0;border-radius:14px;background:var(--gold);color:#1c1605;font-family:inherit;font-weight:800;font-size:18px;padding:14px}
 #warn{color:#ffcf8a}
 </style></head><body>
 <div class="seg"><button id="m-c">🧭 البوصلة</button><button id="m-s">☀️ الشمس</button></div>
@@ -33,6 +34,7 @@ body.hit{background:#0c3b2a}
  <path d="M0-109 6-99H-6Z" fill="#f1f5ef"/>
 </svg>
 <div id="deg"></div>
+<button id="cal" style="display:none">☀️</button>
 <div class="card" id="tip"></div>
 <div class="card"><div class="row"><span id="loc"></span><button id="b-loc">📍 مكاني</button></div>
 <div class="row" style="margin-top:8px"><span>أو اختر بلدة:</span><select id="town"></select></div></div>
@@ -51,17 +53,30 @@ function sun(a,o,t){   // خوارزمية NOAA المختصرة، خطؤها أ
   const d=t/864e5+2440587.5-2451545,g=(357.529+.98560028*d)*R,L=280.459+.98564736*d,l=(L+1.915*Math.sin(g)+.02*Math.sin(2*g))*R,e=(23.439-3.6e-7*d)*R;
   const ra=Math.atan2(Math.cos(e)*Math.sin(l),Math.cos(l)),de=Math.asin(Math.sin(e)*Math.sin(l)),H=(mod(280.46061837+360.98564736629*d+o,360))*R-ra,f=a*R;
   return {alt:Math.asin(Math.sin(f)*Math.sin(de)+Math.cos(f)*Math.cos(de)*Math.cos(H))/R,az:mod(Math.atan2(-Math.sin(H),Math.tan(de)*Math.cos(f)-Math.sin(f)*Math.cos(H))/R,360)};}
+// ثلاث طرق: بوصلة مطلقة، ثم مستشعر Chrome المباشر، ثم الدوران النسبي (جيروسكوب) بعد أن يضبطه المستخدم على الشمس أو النجم
+let rel=null,relEv=0,off=null,nEv=0,sErr='';
+function ang(){return (screen.orientation&&screen.orientation.angle)||0;}
+function setHead(h){head=head===null?h:mod(head+dif(h,head)*.25,360);lastEv=Date.now();}
 function onO(e){
+  nEv++;if(e.alpha==null&&typeof e.webkitCompassHeading!=='number')return;
+  tilt=Math.max(Math.abs(e.beta||0),Math.abs(e.gamma||0));
   let h=null;
   if(typeof e.webkitCompassHeading==='number'&&e.webkitCompassHeading>=0)h=e.webkitCompassHeading;
-  else if((e.absolute||e.type==='deviceorientationabsolute')&&e.alpha!=null)h=360-e.alpha;
-  if(h===null)return;
-  h=mod(h+((screen.orientation&&screen.orientation.angle)||0)+decl(P.a,P.o),360);   // من الشمال المغناطيسي إلى الحقيقي
-  tilt=Math.max(Math.abs(e.beta||0),Math.abs(e.gamma||0));
-  head=head===null?h:mod(head+dif(h,head)*.25,360);lastEv=Date.now();
+  else if(e.absolute||e.type==='deviceorientationabsolute')h=360-e.alpha;
+  if(h!==null)setHead(mod(h+ang()+decl(P.a,P.o),360));   // من الشمال المغناطيسي إلى الحقيقي
+  else{rel=mod(360-e.alpha+ang(),360);relEv=Date.now();}
 }
-addEventListener('deviceorientationabsolute',onO);
-if(!('ondeviceorientationabsolute' in window))addEventListener('deviceorientation',onO);
+addEventListener('deviceorientationabsolute',onO);addEventListener('deviceorientation',onO);
+function trySensor(){   // بعض الهواتف لا ترسل الحدث لكنها تعطي المستشعر مباشرة
+  if(!window.AbsoluteOrientationSensor||trySensor.on)return;
+  try{const z=new AbsoluteOrientationSensor({frequency:30});trySensor.on=z;
+    z.onreading=()=>{const q=z.quaternion;if(!q||Date.now()-lastEv<200&&trySensor.src!=='s')return;trySensor.src='s';
+      const x=q[0],y=q[1],w=q[3],k=q[2],ex=2*(x*y-w*k),ny=1-2*(x*x+k*k);tilt=Math.acos(Math.max(-1,Math.min(1,1-2*(x*x+y*y))))/R;
+      setHead(mod(Math.atan2(ex,ny)/R+ang()+decl(P.a,P.o),360));};
+    z.onerror=e=>{sErr=e.error&&e.error.name||'خطأ';};z.start();
+  }catch(e){sErr=e.name;}
+}
+setTimeout(()=>{if(head===null)trySensor();},1200);
 function save(){try{localStorage.setItem('qb',JSON.stringify(P));}catch(e){}}
 function setP(n,a,o){P={n,a,o};save();ui();}
 function locate(quiet){
@@ -78,16 +93,20 @@ function ui(){
 function side(d){return d>0?'يمينًا':'يسارًا';}
 function frame(){
   const Q=qibla(P.a,P.o),s=sun(P.a,P.o,Date.now()),day=s.alt>2;$('m-s').textContent=day?'☀️ الشمس':'⭐ النجم';
-  let up=0,msg='',tip='',hit=false;
+  let up=0,msg='',tip='',hit=false,cal=false;
   $('sun').style.display=day?'':'none';$('star').style.display=(!day&&P.a>5)?'':'none';
   if(mode==='c'){
-    const live=head!==null&&Date.now()-lastEv<3000;
-    if(live){up=head;const d=dif(Q,head);
+    const now=Date.now(),abs=head!==null&&now-lastEv<3000,gy=!abs&&rel!==null&&now-relEv<3000,live=abs||(gy&&off!==null);
+    if(live){up=abs?head:mod(rel+off,360);const d=dif(Q,up);
       if(tilt>50)msg='ضع الهاتف مستويًا على راحة يدك';
       else if(Math.abs(d)<=(was?5:3)){hit=true;msg='هذه هي القبلة 🕋';}
       else msg='دُر '+side(d)+' '+Math.round(Math.abs(d))+'°';
       tip=day?'<b>تأكّد بالشمس:</b> وجّه أعلى الهاتف نحو الشمس، فيجب أن تصير ☀️ في أعلى الدائرة. إن لم تكن كذلك فالبوصلة مخطئة: حرّك الهاتف على شكل 8 وابتعد عن الحديد والسيارة.':'حرّك الهاتف على شكل 8 قبل القراءة، وابتعد عن الحديد والسيارة. وللتأكد: النجم القطبي يجب أن يكون جهة ⭐.';
-    }else{msg='لا تصل قراءة من بوصلة هذا الهاتف';tip='استعمل زر «'+(day?'☀️ الشمس':'⭐ النجم')+'» في الأعلى، فهو لا يحتاج إلى بوصلة.';}
+      if(!abs)tip='السهم يعمل الآن بمستشعر الدوران، على الجهة التي ضبطتها. إن مرّت دقائق أو شككت، فاضبطه من جديد.';
+      cal=!abs;
+    }else if(gy){msg='بقيت خطوة واحدة لضبط السهم';cal=true;up=day?s.az:0;
+      tip='هاتفك يعرف الدوران ولا يعرف الشمال. ضعه مستويًا، ووجّه أعلاه نحو <b>'+(day?'الشمس ☀️':'النجم القطبي ⭐')+'</b>، ثم اضغط الزر.';
+    }else{msg='لا تصل قراءة من بوصلة هذا الهاتف';tip='استعمل زر «'+(day?'☀️ الشمس':'⭐ النجم')+'» في الأعلى، فهو لا يحتاج إلى بوصلة.<br><small style="color:var(--mut)">للفحص: '+nEv+' / '+(sErr||(window.AbsoluteOrientationSensor?'لا قراءة':'لا مستشعر'))+'</small>';}
   }else if(day){
     up=s.az;const d=dif(Q,s.az);
     msg=s.alt>70?'الشمس فوق رأسك':'واجه الشمس، ثم اتبع السهم';
@@ -96,6 +115,7 @@ function frame(){
     up=0;const d=dif(Q,0);msg=P.a>5?'واجه النجم القطبي، ثم اتبع السهم':'الشمس غائبة، استعمل البوصلة';
     tip='وجهك إلى الشمال (النجم القطبي): القبلة على <b>'+(d>0?'يمينك':'يسارك')+' بـ'+Math.round(Math.abs(d))+'°</b>.<br><small style="color:var(--mut)">الربع دورة 90°.</small>';
   }
+  $('cal').style.display=cal?'':'none';$('cal').textContent=(day?'☀️ أعلى الهاتف نحو الشمس الآن':'⭐ أعلى الهاتف نحو النجم الآن');
   shown=shownInit?shown+dif(up,shown)*(mode==='c'?.5:.2):up;shownInit=true;
   $('rot').setAttribute('transform','rotate('+(-shown)+')');$('q').setAttribute('transform','rotate('+Q+')');
   $('sun').setAttribute('transform','rotate('+s.az+') translate(0,-88)');$('star').setAttribute('transform','translate(0,-60)');
@@ -109,8 +129,9 @@ function frame(){
  let r='';for(let i=0;i<8;i++)r+='<path d="M0-9.5V-12" transform="rotate('+i*45+')"/>';$('rays').innerHTML=r;
  $('town').innerHTML='<option value="">—</option>'+TOWNS.map(t=>'<option>'+t[0]+'</option>').join('');}
 $('town').onchange=e=>{const t=TOWNS.find(x=>x[0]===e.target.value);if(t)setP(t[0],t[1],t[2]);};
+$('cal').onclick=()=>{if(rel===null)return;const s=sun(P.a,P.o,Date.now());off=mod((s.alt>2?s.az:0)-rel,360);if(navigator.vibrate)try{navigator.vibrate(60);}catch(e){}};
 $('b-loc').onclick=()=>locate(false);
-$('m-c').onclick=()=>{mode='c';ui();try{const D=window.DeviceOrientationEvent;if(D&&D.requestPermission)D.requestPermission().catch(()=>{});}catch(e){}};
+$('m-c').onclick=()=>{mode='c';ui();trySensor();try{const D=window.DeviceOrientationEvent;if(D&&D.requestPermission)D.requestPermission().catch(()=>{});}catch(e){}};
 $('m-s').onclick=()=>{mode='s';ui();};
 ui();locate(true);let hid=false;
 (function loop(){if(!document.hidden)frame();setTimeout(()=>requestAnimationFrame(loop),30);})();
